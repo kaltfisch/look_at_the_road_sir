@@ -1,120 +1,124 @@
+import cv2
+import mediapipe as mp
+import time
 from freewili import FreeWili
 from freewili.framing import ResponseFrame
-from freewili.types import (
-    AccelData,
-    EventDataType,
-    EventType,
-    GPIOData,
-    ButtonData,
-    IRData,
-    BatteryData,
-)
+from freewili.types import EventType, EventDataType
 
+# Import your CV Logic
+from vision_logic import DistractionDetector, SeverityManager, draw_landmarks_on_image
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 
-# Map logic → onboard audio filenames
-AUDIO_MAP = {
-    "alert_lv_one": "alert_lv_one.wav",
-    "alert_lv_two": "alert_lv_two.wav",
-    "alert_lv_three": "alert_lv_three.wav",
-    "alert_lv_four": "alert_lv_four.wav",
-    "grey_button": "grey_button.wav",
-    "red_button": "red_button.wav",
+# --- CONFIG ---
+AUDIO_FILES = {
+    1: "alert_lv_one.wav",
+    2: "alert_lv_two.wav",
+    3: "alert_lv_three.wav",
+    4: "alert_lv_four.wav"
 }
 
-# Audio files to play for each driver distraction level
-DISTRACTION_AUDIO = [
-    "alert_lv_one.wav",      # Counter = 1
-    "alert_lv_two.wav",      # Counter = 2
-    "alert_lv_three.wav",    # Counter = 3
-    "alert_lv_four.wav",     # Counter = 4
-]
-
-# Global counter for driver looking away from road
-driver_distraction_counter = 0
-
-
-def play_onboard(fw: FreeWili, filename: str) -> None:
-    """Play an audio file stored on the FreeWili device."""
-    try:
-        fw.play_audio(filename).expect(f"Failed to play {filename}")
-    except Exception as e:
-        print(f"Audio playback error: {e}")
-
+# --- HELPERS ---
+def play_onboard(fw: FreeWili, level: int) -> None:
+    if level in AUDIO_FILES:
+        filename = AUDIO_FILES[level]
+        try:
+            print(f"Playing Audio Level {level}: {filename}")
+            fw.play_audio(filename).expect(f"Failed to play {filename}")
+        except Exception as e:
+            print(f"Audio playback error: {e}")
 
 def event_handler(event_type: EventType, frame: ResponseFrame, data: EventDataType) -> None:
-    """Handle events from FreeWili and trigger onboard audio."""
-    global driver_distraction_counter
-    
-    match event_type:
+    # Keep your existing event handlers (Buttons, Battery, etc.)
+    # We REMOVED the IR logic since CV is handling distraction now.
+    pass 
 
-        case EventType.Accel:
-            data: AccelData = data
-            print(f"Accel Event: {data}")
+# --- MAIN PROGRAM ---
 
-        case EventType.GPIO:
-            data: GPIOData = data
-            print(f"GPIO Event: {data.raw}")
-
-        case EventType.Button:
-            data: ButtonData = data
-            print(f"Button Event: {data}")
-
-        case EventType.IR:
-            data: IRData = data
-            print(f"IR Event: {data}")
-            
-            # Check if this IR event indicates driver looking away from road
-            # Adjust this logic based on your IR data structure
-            if hasattr(data, 'direction') and data.direction == "away":
-                driver_distraction_counter += 1
-                print(f"Driver looking away from road! Counter: {driver_distraction_counter}")
-                
-                # Play appropriate audio based on counter level
-                if driver_distraction_counter <= len(DISTRACTION_AUDIO):
-                    audio_file = DISTRACTION_AUDIO[driver_distraction_counter - 1]
-                    play_onboard(fw, audio_file)
-                else:
-                    # If counter exceeds available audio files, play the last one
-                    play_onboard(fw, DISTRACTION_AUDIO[-1])
-
-        case EventType.Battery:
-            data: BatteryData = data
-            print(f"Battery Event: {data}")
-
-        case _:
-            print(f"{event_type}: Event Data: {data}")
-
-
-# --- Main Program ---
-
+# 1. Setup FreeWili
 fw = FreeWili.find_first().expect("Failed to find FreeWili")
+
+# 2. Setup MediaPipe
+base_options = python.BaseOptions(model_asset_path='face_landmarker_v2_with_blendshapes.task')
+options = vision.FaceLandmarkerOptions(
+    base_options=base_options,
+    output_face_blendshapes=True,
+    output_facial_transformation_matrixes=True,
+    num_faces=1
+)
+landmarker = vision.FaceLandmarker.create_from_options(options)
+
+# 3. Setup Logic Engines
+detector = DistractionDetector()
+manager = SeverityManager()
+
+# 4. Setup Camera
+cap = cv2.VideoCapture(0) 
 
 with fw:
     print(f"Connected to FreeWili {fw}")
-
     fw.set_event_callback(event_handler)
+    # Enable other events if needed...
+    fw.enable_button_events(True, 33)
 
-    print("Enabling events...")
-    fw.enable_gpio_events(True).expect("Failed to enable GPIO events")
-    fw.enable_accel_events(True, 33).expect("Failed to enable accel events")
-    fw.enable_button_events(True, 33).expect("Failed to enable button events")
-    fw.enable_ir_events(True).expect("Failed to enable IR events")
-    fw.enable_battery_events(True).expect("Failed to enable battery events")
+    print("Starting Driver Safety System...")
+    
+    last_audio_level = 0
+    last_audio_time = 0
+    AUDIO_COOLDOWN = 3.0 # Don't spam the speaker
 
-    print("Listening for events...")
-    print(f"Driver distraction counter: {driver_distraction_counter}")
     try:
         while True:
+            # A. Handle Hardware Events (Buttons, etc.)
             fw.process_events()
+
+            # B. Handle Vision
+            ret, frame = cap.read()
+            if not ret: continue
+
+            # Convert to MediaPipe Image
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            
+            # Detect
+            detection_result = landmarker.detect(mp_image)
+            
+            # Analyze Distraction
+            state_key = detector.analyze(detection_result)
+            current_level, severity_ratio, scores = manager.update(state_key)
+            
+            # C. Trigger Audio Logic
+            # Only play if level is dangerous (>0) AND (level increased OR enough time passed)
+            if current_level > 0:
+                now = time.time()
+                if current_level > last_audio_level or (now - last_audio_time > AUDIO_COOLDOWN):
+                    play_onboard(fw, current_level)
+                    last_audio_time = now
+                    last_audio_level = current_level
+            elif current_level == 0:
+                last_audio_level = 0
+
+            # D. Visualization (Optional - Comment out for headless Pi)
+            annotated_image = draw_landmarks_on_image(rgb_frame, detection_result)
+            
+            # Draw Severity Bar
+            h, w, _ = annotated_image.shape
+            bar_width = int(min(severity_ratio, 1.0) * w)
+            color = (0, 255, 0)
+            if current_level >= 2: color = (255, 0, 0) # Red
+            elif current_level == 1: color = (255, 255, 0) # Yellow
+            
+            cv2.rectangle(annotated_image, (0, 0), (bar_width, 20), color, -1)
+            cv2.putText(annotated_image, f"State: {state_key} | Lvl: {current_level}", (10, 50), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+            
+            cv2.imshow("Driver Monitor", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
     except KeyboardInterrupt:
-        print("Stopping event loop...")
-        print(f"Final driver distraction counter: {driver_distraction_counter}")
+        print("Stopping...")
 
-    print("Disabling events...")
-    fw.enable_gpio_events(False)
-    fw.enable_accel_events(False)
-    fw.enable_button_events(False)
-    fw.enable_ir_events(False)
-    fw.enable_battery_events(False)
-
+    cap.release()
+    cv2.destroyAllWindows()
     print("Exiting.")

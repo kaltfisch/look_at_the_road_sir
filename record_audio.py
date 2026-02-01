@@ -7,6 +7,7 @@ import wave
 from freewili import FreeWili
 from freewili.framing import ResponseFrame
 from freewili.types import AudioData, EventType
+from vision_logic import DistractionDetector, SeverityManager, DistractionState
 
 audio_data = []
 
