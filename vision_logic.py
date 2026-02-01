@@ -122,3 +122,87 @@ class SeverityManager:
         elif max_severity_ratio > 0.8: audio_level = 1
             
         return audio_level, max_severity_ratio, self.scores
+
+
+def process_stream(capture, landmarker, detector, manager, on_alert=None, display=True):
+    """Process a video stream (cv2.VideoCapture-like) using the provided
+    MediaPipe `landmarker`, `detector` and `manager`.
+
+    - `capture` should implement `.read()` and `.isOpened()` like OpenCV VideoCapture.
+    - `on_alert(level)` will be called when an audio level > 0 is produced.
+    - If `display` is True, an annotated window will be shown.
+    """
+    import cv2
+    import mediapipe as mp
+
+    if not hasattr(capture, "isOpened") or not capture.isOpened():
+        raise ValueError("capture is not opened or invalid")
+
+    last_audio_level = 0
+    last_audio_time = 0
+    AUDIO_COOLDOWN = 3.0
+
+    try:
+        while True:
+            ret, frame = capture.read()
+            if not ret:
+                # small sleep to avoid busy-loop on failing streams
+                time.sleep(0.05)
+                continue
+
+            # Convert to MediaPipe Image
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+
+            # Detect
+            detection_result = landmarker.detect(mp_image)
+
+            # Analyze and update severity
+            state_key = detector.analyze(detection_result)
+            current_level, severity_ratio, scores = manager.update(state_key)
+
+            # Trigger alert handler
+            if current_level > 0:
+                now = time.time()
+                if current_level > last_audio_level or (now - last_audio_time > AUDIO_COOLDOWN):
+                    if callable(on_alert):
+                        try:
+                            on_alert(current_level)
+                        except Exception:
+                            pass
+                    last_audio_time = now
+                    last_audio_level = current_level
+            else:
+                last_audio_level = 0
+
+            # Visualization
+            if display:
+                annotated_image = draw_landmarks_on_image(rgb_frame, detection_result)
+                h, w, _ = annotated_image.shape
+                bar_width = int(min(severity_ratio, 1.0) * w)
+                color = (0, 255, 0)
+                if current_level >= 2:
+                    color = (255, 0, 0)
+                elif current_level == 1:
+                    color = (255, 255, 0)
+
+                cv2.rectangle(annotated_image, (0, 0), (bar_width, 20), color, -1)
+                cv2.putText(annotated_image, f"State: {state_key} | Lvl: {current_level}", (10, 50), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+
+                cv2.imshow("Driver Monitor", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            capture.release()
+        except Exception:
+            pass
+        if display:
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
