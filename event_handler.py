@@ -11,22 +11,43 @@ from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
 # --- CONFIG ---
+# Use titles as keys so we don't rely on hardware index slots
 AUDIO_FILES = {
-    1: "alert_lv_one.wav",
-    2: "alert_lv_two.wav",
-    3: "alert_lv_three.wav",
-    4: "alert_lv_four.wav"
+    "level_one": "alert_lv_one.wav",
+    "level_two": "alert_lv_two.wav",
+    "level_three": "alert_lv_three.wav",
+    "level_four": "alert_lv_four.wav",
+}
+
+# Map numeric severity levels to the above titles so existing logic can remain
+LEVEL_TO_TITLE = {
+    4: "level_one",
+    5: "level_two",
+    6: "level_three",
+    7: "level_four",
 }
 
 # --- HELPERS ---
-def play_onboard(fw: FreeWili, level: int) -> None:
-    if level in AUDIO_FILES:
-        filename = AUDIO_FILES[level]
-        try:
-            print(f"Playing Audio Level {level}: {filename}")
-            fw.play_audio(filename).expect(f"Failed to play {filename}")
-        except Exception as e:
-            print(f"Audio playback error: {e}")
+def play_onboard(fw: FreeWili, level: int | str) -> None:
+    # Accept either a numeric level (legacy) or a title string
+    title = None
+    if isinstance(level, int):
+        title = LEVEL_TO_TITLE.get(level)
+    elif isinstance(level, str):
+        title = level
+
+    if not title:
+        return
+
+    filename = AUDIO_FILES.get(title)
+    if not filename:
+        return
+
+    try:
+        print(f"Playing Audio '{title}': {filename}")
+        fw.play_audio(filename).expect(f"Failed to play {filename}")
+    except Exception as e:
+        print(f"Audio playback error: {e}")
 
 def event_handler(event_type: EventType, frame: ResponseFrame, data: EventDataType) -> None:
     # Keep your existing event handlers (Buttons, Battery, etc.)
@@ -63,9 +84,9 @@ with fw:
 
     print("Starting Driver Safety System...")
     
-    last_audio_level = 0
-    last_audio_time = 0
-    AUDIO_COOLDOWN = 3.0 # Don't spam the speaker
+    current_audio_level = 0
+    last_level_change_time = 0
+    LEVEL_DECREASE_TIMEOUT = 5.0  # Allow level to decrease after this many seconds of no distraction
 
     try:
         while True:
@@ -88,15 +109,18 @@ with fw:
             current_level, severity_ratio, scores = manager.update(state_key)
             
             # C. Trigger Audio Logic
-            # Only play if level is dangerous (>0) AND (level increased OR enough time passed)
-            if current_level > 0:
-                now = time.time()
-                if current_level > last_audio_level or (now - last_audio_time > AUDIO_COOLDOWN):
-                    play_onboard(fw, current_level)
-                    last_audio_time = now
-                    last_audio_level = current_level
+            # Play audio only when level increases
+            now = time.time()
+            if current_level > current_audio_level:
+                play_onboard(fw, current_level)
+                last_level_change_time = now
+                current_audio_level = current_level
             elif current_level == 0:
-                last_audio_level = 0
+                current_audio_level = 0
+            elif current_audio_level > 0 and (now - last_level_change_time > LEVEL_DECREASE_TIMEOUT):
+                # Audio level decreases after timeout with no new distraction detected
+                current_audio_level = max(0, current_audio_level - 1)
+                last_level_change_time = now
 
             # D. Visualization (Optional - Comment out for headless Pi)
             annotated_image = draw_landmarks_on_image(rgb_frame, detection_result)
@@ -109,7 +133,7 @@ with fw:
             elif current_level == 1: color = (255, 255, 0) # Yellow
             
             cv2.rectangle(annotated_image, (0, 0), (bar_width, 20), color, -1)
-            cv2.putText(annotated_image, f"State: {state_key} | Lvl: {current_level}", (10, 50), 
+            cv2.putText(annotated_image, f"State: {state_key} | Lvl: {current_level} | Audio Lvl: {current_audio_level}", (10, 50), 
                         cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
             
             cv2.imshow("Driver Monitor", cv2.cvtColor(annotated_image, cv2.COLOR_RGB2BGR))
