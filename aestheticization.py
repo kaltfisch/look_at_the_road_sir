@@ -1,10 +1,19 @@
-from freewili import FreeWili
+import tkinter as tk
+from PIL import Image, ImageTk
 
-fw = FreeWili.find_first().expect("Failed to find FreeWili")
+def main():
+    root = tk.Tk()
+    root.title("FREE‑WILi Style Panel")
 
-with fw:
-    print("Connected to FreeWili")
+    # Load image
+    img = Image.open("cookie.png")
+    tk_img = ImageTk.PhotoImage(img)
 
-    fw.set_board_leds(0, 0, 0, 0)
+    # Create a label to display the image
+    label = tk.Label(root, image=tk_img)
+    label.pack(padx=20, pady=20)
 
-    fw = FreeWili.find_first().expect("No FreeWili found")
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()

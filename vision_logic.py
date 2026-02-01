@@ -81,27 +81,40 @@ class SeverityManager:
         # 1. Config: How many seconds of bad behavior triggers an alert?
         self.THRESHOLDS = {
             "eyes_off_road": 2.0,
-            "eyes_closed": 5.0,
+            "eyes_closed": 4.0,
             "head_sideways": 9.0,
-            "head_down": 2.0
+            "head_down": 2.0,
+            # If the face is not detected (after it has been seen once), consider it a distraction
+            "non_detected": 4.0
         }
         
         # 2. State: Track accumulated time (the "Offense Dictionary")
         self.scores = {k: 0.0 for k in self.THRESHOLDS}
         self.last_time = time.time()
         self.RECOVERY_RATE = 1.0  # Seconds forgiven per second of safety
+        # Only start tracking `non_detected` after the face has been seen at least once
+        self.face_seen_once = False
 
-    def update(self, current_state):
+    def update(self, current_state, face_detected=False):
         current_time = time.time()
         dt = current_time - self.last_time
         self.last_time = current_time
         
         max_severity_ratio = 0.0
         
+        # Mark that we've seen a face at least once
+        if face_detected:
+            self.face_seen_once = True
+
         # Update the buckets
         for state in self.THRESHOLDS:
             if state == current_state:
-                self.scores[state] += dt
+                # Only accumulate `non_detected` after the face has been seen once
+                if state == "non_detected" and not self.face_seen_once:
+                    # ignore as if safe (do not accumulate)
+                    pass
+                else:
+                    self.scores[state] += dt
             else:
                 self.scores[state] = max(0, self.scores[state] - (dt * self.RECOVERY_RATE))
             
@@ -159,7 +172,9 @@ def process_stream(capture, landmarker, detector, manager, on_alert=None, displa
 
             # Analyze and update severity
             state_key = detector.analyze(detection_result)
-            current_level, severity_ratio, scores = manager.update(state_key)
+            # Consider face detected if any landmarks exist
+            face_detected = bool(detection_result.face_landmarks)
+            current_level, severity_ratio, scores = manager.update(state_key, face_detected)
 
             # Trigger alert handler
             if current_level > 0:
