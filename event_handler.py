@@ -12,20 +12,35 @@ from mediapipe.tasks.python import vision
 
 # --- CONFIG ---
 # Use titles as keys so we don't rely on hardware index slots
+# AUDIO_FILES = {
+#     "level_one": "alert_lv_one.wav",
+#     "level_two": "alert_lv_two.wav",
+#     "level_three": "alert_lv_three.wav",
+#     "level_four": "alert_lv_four.wav",
+# }
+
+# stub audio
+fw = FreeWili.find_first().expect("Failed to find FreeWili")
 AUDIO_FILES = {
-    "level_one": "alert_lv_one.wav",
-    "level_two": "alert_lv_two.wav",
-    "level_three": "alert_lv_three.wav",
-    "level_four": "alert_lv_four.wav",
+    "level_one": fw.play_audio_asset(0),
+    "level_two": fw.play_audio_asset(2),
+    "level_three": fw.play_audio_asset(3),
+    "level_four": fw.play_audio_asset(4),
+}
+LEVEL_TO_TITLE = {
+    1: "level_one",
+    2: "level_two",
+    3: "level_three",
+    4: "level_four",
 }
 
 # Map numeric severity levels to the above titles so existing logic can remain
-LEVEL_TO_TITLE = {
-    4: "level_one",
-    5: "level_two",
-    6: "level_three",
-    7: "level_four",
-}
+# LEVEL_TO_TITLE = {
+#     4: "level_one",
+#     5: "level_two",
+#     6: "level_three",
+#     7: "level_four",
+# }
 
 # --- HELPERS ---
 def play_onboard(fw: FreeWili, level: int | str) -> None:
