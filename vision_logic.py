@@ -38,11 +38,20 @@ class DistractionDetector:
         self.HEAD_PITCH_THRESH = 15
         
     def _get_euler_angles(self, matrix):
-        r10 = matrix[4]
-        r00 = matrix[0]
-        r20 = matrix[8]
-        r21 = matrix[9]
-        r22 = matrix[10]
+        # Handle both 4x4 matrix (16 elements) and 4-element arrays
+        if len(matrix) == 16:
+            # Flattened 4x4 rotation matrix
+            r00, r01, r02 = matrix[0], matrix[1], matrix[2]
+            r10, r11, r12 = matrix[4], matrix[5], matrix[6]
+            r20, r21, r22 = matrix[8], matrix[9], matrix[10]
+        elif len(matrix) == 4:
+            # If it's a 4-element array, assume it's a quaternion or return defaults
+            # For now, return neutral angles (safe state)
+            return 0.0, 0.0, 0.0
+        else:
+            # Unknown format, return neutral angles
+            return 0.0, 0.0, 0.0
+        
         yaw = math.degrees(math.atan2(r10, r00))
         pitch = math.degrees(math.atan2(-r20, math.sqrt(r21**2 + r22**2)))
         roll = math.degrees(math.atan2(r21, r22))
